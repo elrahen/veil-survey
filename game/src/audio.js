@@ -1,76 +1,58 @@
-// All sound is synthesised with WebAudio: no audio files, no network. Short
-// oscillator pings mark a scan, a small chord lands a discovery, a low thud
-// marks a rock strike, and a soft filtered noise loop hums while thrusting.
-
+// Synthesised sound only: every effect is built with WebAudio oscillators.
+// No audio files are loaded, so the game makes no network request.
 export function createAudio() {
-  let context = null;
-  let muted = false;
-  let hum = null;
-
-  function ensure() {
-    if (context) return context;
-    try {
-      const Ctor = window.AudioContext || window.webkitAudioContext;
-      context = new Ctor();
-    } catch {
-      context = null;
+  const audio = { ctx: null, muted: false, thrustGain: null, thrustOsc: null };
+  audio.ensure = () => {
+    if (!audio.ctx) {
+      try {
+        const Ctor = window.AudioContext || window.webkitAudioContext;
+        audio.ctx = new Ctor();
+        const osc = audio.ctx.createOscillator();
+        const gain = audio.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.value = 52;
+        gain.gain.value = 0;
+        osc.connect(gain).connect(audio.ctx.destination);
+        osc.start();
+        audio.thrustOsc = osc;
+        audio.thrustGain = gain;
+      } catch (err) { audio.ctx = null; }
     }
-    return context;
-  }
-
-  function tone(freq, seconds, type, gainValue, when = 0) {
-    if (muted) return;
-    const ctx = ensure();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') void ctx.resume();
-    const start = ctx.currentTime + when;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, start);
-    gain.gain.setValueAtTime(0.0001, start);
-    gain.gain.exponentialRampToValueAtTime(gainValue, start + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.0001, start + seconds);
-    osc.connect(gain).connect(ctx.destination);
-    osc.start(start);
-    osc.stop(start + seconds + 0.05);
-  }
-
-  return {
-    get muted() { return muted; },
-    unlock() { ensure(); },
-    toggleMute() {
-      muted = !muted;
-      if (muted) this.stopHum();
-      return muted;
-    },
-    ping() { tone(1320, 0.35, 'sine', 0.05); tone(1980, 0.3, 'sine', 0.03, 0.12); },
-    discovery() {
-      tone(523, 0.5, 'triangle', 0.07);
-      tone(659, 0.5, 'triangle', 0.07, 0.12);
-      tone(784, 0.7, 'triangle', 0.08, 0.24);
-      tone(1047, 0.8, 'sine', 0.05, 0.36);
-    },
-    thud() { tone(90, 0.25, 'sawtooth', 0.09); tone(60, 0.3, 'sine', 0.08, 0.02); },
-    refuel() { tone(440, 0.18, 'sine', 0.03); },
-    startHum() {
-      if (muted || hum) return;
-      const ctx = ensure();
-      if (!ctx) return;
-      if (ctx.state === 'suspended') void ctx.resume();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.value = 55;
-      gain.gain.value = 0.018;
-      osc.connect(gain).connect(ctx.destination);
-      osc.start();
-      hum = { osc, gain };
-    },
-    stopHum() {
-      if (!hum) return;
-      try { hum.osc.stop(); } catch { /* already stopped */ }
-      hum = null;
-    },
+    if (audio.ctx && audio.ctx.state === 'suspended') audio.ctx.resume();
+    return audio.ctx;
   };
+  audio.tone = (freq, dur, type, vol, when = 0, slideTo = null) => {
+    if (audio.muted || !audio.ensure()) return;
+    const t = audio.ctx.currentTime + when;
+    const osc = audio.ctx.createOscillator();
+    const gain = audio.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    gain.gain.setValueAtTime(0, t);
+    gain.gain.linearRampToValueAtTime(vol, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain).connect(audio.ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  };
+  audio.scanPing = () => audio.tone(880, 0.35, 'sine', 0.12, 0, 1320);
+  audio.discoveryChord = () => {
+    audio.tone(523, 0.5, 'triangle', 0.14);
+    audio.tone(659, 0.5, 'triangle', 0.12, 0.09);
+    audio.tone(784, 0.7, 'triangle', 0.13, 0.18);
+  };
+  audio.hitThud = () => audio.tone(90, 0.22, 'square', 0.14, 0, 45);
+  audio.refuelBlip = () => audio.tone(660, 0.12, 'sine', 0.07);
+  audio.setThrust = (on) => {
+    if (!audio.ctx || !audio.thrustGain) return;
+    const target = audio.muted || !on ? 0 : 0.035;
+    audio.thrustGain.gain.setTargetAtTime(target, audio.ctx.currentTime, 0.08);
+  };
+  audio.toggleMute = () => {
+    audio.muted = !audio.muted;
+    audio.setThrust(false);
+    return audio.muted;
+  };
+  return audio;
 }

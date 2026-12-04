@@ -1,252 +1,310 @@
-// The game's rules and state, with no drawing and no browser in it: the skiff's
-// drift, scanning, fuel and hull, refuelling, belt collisions and the mission
-// end. step() advances one fixed step and returns event flags, so the caller
-// can play sounds and announce without the world knowing about screens.
-import { REFUEL, SCAN, SECTOR, SHIP, SOL_SECONDS, START, SURVEY_TOTAL } from './config.js';
-import { addEntry, createLog, discoveryCard } from './discoveries.js';
-import { createSector, nearestUnscanned } from './sector.js';
+// World rules: ship physics, scanning, fuel/hull, stations, belts, endings,
+// and the autopilot that stages screenshots by playing the real rules.
+import {
+  WORLD_W, WORLD_H, STAR, SHIP_RADIUS, THRUST_ACCEL, MAX_SPEED, DRAG,
+  FUEL_MAX, FUEL_START, FUEL_THRUST_PER_SEC, FUEL_SCAN_COST, SCAN_TIME, SCAN_RING,
+  HULL_MAX, HULL_START, BELT_HIT_DAMAGE, BELT_HIT_COOLDOWN, STATION_RANGE,
+  STATION_REFUEL_PER_SEC, STATION_REPAIR_PER_SEC, SCOOP_RANGE, SCOOP_PER_SEC,
+  DRIFT_END_SECONDS, TOTAL_SITES,
+} from './config.js';
+import { SURVEY_SITES, STATIONS, buildSector } from './sector.js';
+import { mulberry32 } from './random.js';
 
-export const EVENT_SCAN = 1;
-export const EVENT_HIT = 2;
-export const EVENT_OVER = 4;
-export const EVENT_REFUEL = 8;
+export function createWorld(seed = 7) {
+  const rand = mulberry32(seed);
+  const sector = buildSector(rand);
+  const world = {
+    seed,
+    sector,
+    mode: 'title', // title | play | paused | report
+    ship: { x: 900, y: 950, vx: 0, vy: 0, angle: -Math.PI / 2, thrusting: false },
+    camera: { x: 900, y: 950, zoom: 1 },
+    fuel: FUEL_START,
+    hull: HULL_START,
+    data: 0,
+    salvage: 0,
+    charted: new Set(),
+    log: ['Survey skiff Kite launched from Port Lumen.', 'Chart 14 sites. Refuel at stations — or skim Varn\u2019s rings.'],
+    scan: null, // {site, progress}
+    card: null, // last discovery, shown as a card
+    cardTimer: 0,
+    waypoint: null,
+    targetSite: null,
+    elapsed: 0,
+    hitCooldown: 0,
+    driftTimer: 0,
+    endReason: '',
+    endTitle: '',
+    flash: 0,
+    message: '',
+    messageTimer: 0,
+    scoopActive: false,
+    refuelActive: false,
+  };
+  return world;
+}
 
-function clampSpeed(ship) {
-  const speed = Math.hypot(ship.vx, ship.vy);
-  if (speed > SHIP.maxSpeed) {
-    ship.vx = (ship.vx / speed) * SHIP.maxSpeed;
-    ship.vy = (ship.vy / speed) * SHIP.maxSpeed;
+export function nearestSite(world, x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const site of SURVEY_SITES) {
+    const d = Math.hypot(site.x - x, site.y - y);
+    if (d < bestD) { bestD = d; best = site; }
+  }
+  return { site: best, dist: bestD };
+}
+
+export function nearestUncharted(world, x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const site of SURVEY_SITES) {
+    if (world.charted.has(site.id)) continue;
+    const d = Math.hypot(site.x - x, site.y - y);
+    if (d < bestD) { bestD = d; best = site; }
+  }
+  return { site: best, dist: bestD };
+}
+
+export function nearestStation(world, x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const st of STATIONS) {
+    const d = Math.hypot(st.x - x, st.y - y);
+    if (d < bestD) { bestD = d; best = st; }
+  }
+  return { station: best, dist: bestD };
+}
+
+export function siteInScanRange(world, site) {
+  const d = Math.hypot(site.x - world.ship.x, site.y - world.ship.y);
+  return d <= site.radius + SCAN_RING;
+}
+
+export function startScan(world, audio) {
+  if (world.scan || world.mode !== 'play') return false;
+  for (const site of SURVEY_SITES) {
+    if (world.charted.has(site.id)) continue;
+    if (siteInScanRange(world, site)) {
+      if (world.fuel < FUEL_SCAN_COST) {
+        world.message = 'Not enough fuel to run a scan.';
+        world.messageTimer = 2.5;
+        return false;
+      }
+      world.scan = { site, progress: 0 };
+      audio.scanPing();
+      return true;
+    }
+  }
+  world.message = 'No uncharted site in scan range — fly closer.';
+  world.messageTimer = 2.5;
+  return false;
+}
+
+export function finishScan(world, audio) {
+  const { site } = world.scan;
+  world.scan = null;
+  world.fuel = Math.max(0, world.fuel - FUEL_SCAN_COST);
+  world.charted.add(site.id);
+  world.data += site.data;
+  world.salvage += site.salvage;
+  world.card = site;
+  world.cardTimer = 5;
+  world.log.push(`CHARTED ${site.name}  +${site.data} DATA  +${site.salvage} SALVAGE`);
+  world.log.push(`Hint — ${site.hint}`);
+  if (world.log.length > 40) world.log = world.log.slice(-40);
+  audio.discoveryChord();
+  if (world.charted.size >= TOTAL_SITES) {
+    endMission(world, 'complete', 'SURVEY COMPLETE');
   }
 }
 
-export function createWorld(random) {
-  const sector = createSector(random);
-  const log = createLog();
-  const home = sector.stations[0];
-  const state = {
-    sector, log,
-    ship: { x: home.x + 90, y: home.y, vx: 0, vy: 0, angle: 0, thrusting: false },
-    fuel: START.fuel,
-    hull: START.hull,
-    data: START.data,
-    salvage: START.salvage,
-    elapsed: 0,
-    scannedCount: 0,
-    scan: null,
-    card: null,
-    cardTimer: 0,
-    waypoint: null,
-    target: null,
-    ended: null,
-    endReason: '',
-    shake: 0,
-    hitCooldown: 0,
-    trail: [],
-    zoom: 1,
+function endMission(world, reason, title) {
+  world.mode = 'report';
+  world.endReason = reason;
+  world.endTitle = title;
+  world.scan = null;
+  world.card = null;
+}
+
+export function missionRank(world) {
+  if (world.endReason !== 'complete') return 'Mission ended early';
+  if (world.data >= 600) return 'Rank: MASTER SURVEYOR';
+  if (world.data >= 480) return 'Rank: SENIOR SURVEYOR';
+  if (world.data >= 380) return 'Rank: SURVEYOR';
+  return 'Rank: ROOKIE SURVEYOR';
+}
+
+export function updateWorld(world, dt, thrust, audio) {
+  // thrust: {x, y} unit vector, or null. Returns nothing; mutates world.
+  const ship = world.ship;
+  world.elapsed += dt;
+  world.hitCooldown = Math.max(0, world.hitCooldown - dt);
+  world.flash = Math.max(0, world.flash - dt * 2);
+  world.messageTimer = Math.max(0, world.messageTimer - dt);
+  if (world.cardTimer > 0) world.cardTimer -= dt;
+  if (world.cardTimer <= 0) world.card = null;
+
+  const thrusting = !!thrust && world.fuel > 0;
+  ship.thrusting = thrusting;
+  if (thrusting) {
+    ship.vx += thrust.x * THRUST_ACCEL * dt;
+    ship.vy += thrust.y * THRUST_ACCEL * dt;
+    world.fuel = Math.max(0, world.fuel - FUEL_THRUST_PER_SEC * dt);
+    ship.angle = Math.atan2(thrust.y, thrust.x);
+  } else if (Math.hypot(ship.vx, ship.vy) > 24) {
+    ship.angle = Math.atan2(ship.vy, ship.vx);
+  }
+  const dragF = Math.exp(-DRAG * dt);
+  ship.vx *= dragF;
+  ship.vy *= dragF;
+  const speed = Math.hypot(ship.vx, ship.vy);
+  if (speed > MAX_SPEED) {
+    ship.vx = (ship.vx / speed) * MAX_SPEED;
+    ship.vy = (ship.vy / speed) * MAX_SPEED;
+  }
+  ship.x = Math.min(WORLD_W - 40, Math.max(40, ship.x + ship.vx * dt));
+  ship.y = Math.min(WORLD_H - 40, Math.max(40, ship.y + ship.vy * dt));
+  if (ship.x <= 40 || ship.x >= WORLD_W - 40) ship.vx *= -0.4;
+  if (ship.y <= 40 || ship.y >= WORLD_H - 40) ship.vy *= -0.4;
+
+  // Scan progress
+  if (world.scan) {
+    const site = world.scan.site;
+    if (!siteInScanRange(world, site)) {
+      world.scan = null;
+      world.message = 'Scan broken — you drifted out of range.';
+      world.messageTimer = 2.5;
+    } else {
+      world.scan.progress += dt / SCAN_TIME;
+      if (world.scan.progress >= 1) finishScan(world, audio);
+    }
+  }
+
+  // Star heat
+  const starD = Math.hypot(ship.x - STAR.x, ship.y - STAR.y);
+  if (starD < STAR.heatRadius) {
+    world.hull = Math.max(0, world.hull - 5 * dt);
+    world.flash = Math.max(world.flash, 0.35);
+    if (world.hull <= 0) endMission(world, 'burned', 'LOST TO THE STAR');
+  }
+
+  // Belt rock collisions
+  if (world.hitCooldown <= 0 && world.mode === 'play') {
+    for (const rock of world.sector.rocks) {
+      const d = Math.hypot(rock.x - ship.x, rock.y - ship.y);
+      if (d < rock.r + SHIP_RADIUS) {
+        world.hull = Math.max(0, world.hull - BELT_HIT_DAMAGE);
+        world.hitCooldown = BELT_HIT_COOLDOWN;
+        world.flash = 0.7;
+        audio.hitThud();
+        const push = Math.atan2(ship.y - rock.y, ship.x - rock.x);
+        ship.vx += Math.cos(push) * 90;
+        ship.vy += Math.sin(push) * 90;
+        world.log.push(`Hull strike in the belt — ${BELT_HIT_DAMAGE} hull lost.`);
+        if (world.hull <= 0) endMission(world, 'wrecked', 'HULL LOST IN THE BELT');
+        break;
+      }
+    }
+  }
+
+  // Stations: refuel + repair
+  world.refuelActive = false;
+  for (const st of STATIONS) {
+    const d = Math.hypot(st.x - ship.x, st.y - ship.y);
+    if (d <= STATION_RANGE) {
+      world.refuelActive = true;
+      if (world.fuel < FUEL_MAX || world.hull < HULL_MAX) {
+        const before = world.fuel;
+        world.fuel = Math.min(FUEL_MAX, world.fuel + STATION_REFUEL_PER_SEC * dt);
+        world.hull = Math.min(HULL_MAX, world.hull + STATION_REPAIR_PER_SEC * dt);
+        if (Math.floor(world.fuel) !== Math.floor(before)) audio.refuelBlip();
+      }
+    }
+  }
+
+  // Gas-giant ring scooping at Varn
+  world.scoopActive = false;
+  const varn = SURVEY_SITES[2];
+  const varnD = Math.hypot(varn.x - ship.x, varn.y - ship.y);
+  if (varnD > varn.radius && varnD <= varn.radius + SCOOP_RANGE) {
+    world.scoopActive = true;
+    world.fuel = Math.min(FUEL_MAX, world.fuel + SCOOP_PER_SEC * dt);
+  }
+
+  // Adrift: out of fuel, far from help
+  if (world.fuel <= 0 && !world.refuelActive && !world.scoopActive) {
+    world.driftTimer += dt;
+    if (world.driftTimer > DRIFT_END_SECONDS) endMission(world, 'adrift', 'ADRIFT — OUT OF FUEL');
+  } else {
+    world.driftTimer = 0;
+  }
+
+  // Camera follows the ship
+  world.camera.x += (ship.x - world.camera.x) * Math.min(1, dt * 5);
+  world.camera.y += (ship.y - world.camera.y) * Math.min(1, dt * 5);
+}
+
+// Autopilot: steer the real ship toward a goal point with the real physics.
+// Returns a thrust vector. Used only by screenshot staging.
+export function autopilotThrust(world, goalX, goalY) {
+  const ship = world.ship;
+  const dx = goalX - ship.x;
+  const dy = goalY - ship.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 12) return null;
+  const wantSpeed = Math.min(MAX_SPEED * 0.85, 60 + dist * 0.55);
+  const wantVx = (dx / dist) * wantSpeed;
+  const wantVy = (dy / dist) * wantSpeed;
+  const ax = (wantVx - ship.vx) * 2.2;
+  const ay = (wantVy - ship.vy) * 2.2;
+  const mag = Math.hypot(ax, ay);
+  if (mag < 18) return null;
+  return { x: ax / mag, y: ay / mag };
+}
+
+export function autopilotGoal(world) {
+  const ship = world.ship;
+  if (world.fuel < 30) {
+    const { station } = nearestStation(world, ship.x, ship.y);
+    return { x: station.x, y: station.y, kind: 'station' };
+  }
+  const { site } = nearestUncharted(world, ship.x, ship.y);
+  if (!site) return null;
+  // Aim for a point just inside the scan ring, on the near side.
+  const dx = site.x - ship.x;
+  const dy = site.y - ship.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const standOff = Math.max(0, site.radius + 55);
+  return {
+    x: site.x - (dx / dist) * standOff,
+    y: site.y - (dy / dist) * standOff,
+    kind: 'site',
+    site,
   };
+}
 
-  function sol() {
-    return 1 + Math.floor(state.elapsed / SOL_SECONDS);
-  }
-
-  function reset() {
-    for (const target of sector.bodies) target.scanned = false;
-    log.entries.length = 0;
-    state.ship.x = home.x + 90;
-    state.ship.y = home.y;
-    state.ship.vx = 0;
-    state.ship.vy = 0;
-    state.ship.angle = 0;
-    state.fuel = START.fuel;
-    state.hull = START.hull;
-    state.data = START.data;
-    state.salvage = START.salvage;
-    state.elapsed = 0;
-    state.scannedCount = 0;
-    state.scan = null;
-    state.card = null;
-    state.cardTimer = 0;
-    state.waypoint = null;
-    state.target = null;
-    state.ended = null;
-    state.endReason = '';
-    state.shake = 0;
-    state.hitCooldown = 0;
-    state.trail.length = 0;
-    state.zoom = 1;
-    addEntry(log, 1, 'info', 'Departed Lantern Station. Chart the Veil: 14 sites await.');
-    const first = nearestUnscanned(sector, state.ship.x, state.ship.y);
-    if (first) addEntry(log, 1, 'info', `Nearest signal: ${first.name} — ${first.hint}`);
-  }
-
-  /** The body in scan range of the ship, scanned or not, nearest first. */
-  function bodyInRange() {
-    let best = null;
-    let bestDist = Infinity;
-    for (const target of sector.bodies) {
-      const dist = Math.hypot(target.x - state.ship.x, target.y - state.ship.y);
-      if (dist < SCAN.range + target.radius && dist < bestDist) { bestDist = dist; best = target; }
+// Run the real rules forward in fixed steps. Stops when stopWhen(world) is true.
+export function runAutopilot(world, audio, stopWhen, maxSteps = 9000) {
+  const dt = 1 / 60;
+  const silent = { scanPing() {}, discoveryChord() {}, hitThud() {}, refuelBlip() {}, setThrust() {} };
+  const snd = audio || silent;
+  for (let i = 0; i < maxSteps; i += 1) {
+    if (world.mode === 'report') break;
+    if (stopWhen(world)) break;
+    const goal = autopilotGoal(world);
+    if (!goal) break;
+    const goalSite = goal.site;
+    if (goalSite && siteInScanRange(world, goalSite) && !world.charted.has(goalSite.id) && !world.scan) {
+      startScan(world, snd);
     }
-    return best;
-  }
-
-  function beginScan() {
-    const target = bodyInRange();
-    if (!target || target.scanned || state.scan || state.ended) return false;
-    if (state.fuel < SHIP.scanCost) return false;
-    state.scan = { target, progress: 0 };
-    return true;
-  }
-
-  function completeScan(target) {
-    if (target.scanned) return;
-    target.scanned = true;
-    state.scannedCount += 1;
-    state.data += target.dataValue;
-    state.salvage += target.salvage;
-    state.fuel = Math.min(100, state.fuel + target.fuel);
-    const next = nearestUnscanned(sector, state.ship.x, state.ship.y);
-    state.card = discoveryCard(target, next);
-    state.cardTimer = 4.5;
-    addEntry(log, sol(), 'find', `${target.name} surveyed (+${target.dataValue} data). ${target.note}`);
-    if (next) addEntry(log, sol(), 'info', `Next signal: ${next.name} — ${next.hint}`);
-    if (state.scannedCount >= SURVEY_TOTAL) {
-      state.ended = 'charted';
-      state.endReason = 'Every site in the Veil is charted. The Charter will sing about this one.';
+    const thrust = autopilotThrust(world, goal.x, goal.y);
+    updateWorld(world, dt, thrust, snd);
+    // Nudge out of the star's heat if the autopilot wanders too close.
+    const starD = Math.hypot(world.ship.x - STAR.x, world.ship.y - STAR.y);
+    if (starD < STAR.heatRadius + 60) {
+      world.ship.x += ((world.ship.x - STAR.x) / (starD || 1)) * 4;
+      world.ship.y += ((world.ship.y - STAR.y) / (starD || 1)) * 4;
     }
   }
-
-  /** Place the ship beside a body and complete its scan through the real path. Used only by the screenshot staging. */
-  function stageScan(target) {
-    if (target.scanned) return;
-    state.scan = null;
-    state.ship.x = target.x - target.radius - 90;
-    state.ship.y = target.y;
-    state.ship.vx = 0;
-    state.ship.vy = 0;
-    completeScan(target);
-  }
-
-  function step(dt, thrust, scanPressed) {
-    let events = 0;
-    if (state.ended) return events;
-    state.elapsed += dt;
-    if (state.cardTimer > 0) {
-      state.cardTimer -= dt;
-      if (state.cardTimer <= 0) state.card = null;
-    }
-    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 3);
-    if (state.hitCooldown > 0) state.hitCooldown -= dt;
-
-    const ship = state.ship;
-    const thrusting = (thrust.x !== 0 || thrust.y !== 0) && state.fuel > 0;
-    ship.thrusting = thrusting;
-    if (thrusting) {
-      const len = Math.hypot(thrust.x, thrust.y);
-      ship.vx += (thrust.x / len) * SHIP.thrust * dt;
-      ship.vy += (thrust.y / len) * SHIP.thrust * dt;
-      ship.angle = Math.atan2(thrust.y, thrust.x);
-      state.fuel = Math.max(0, state.fuel - SHIP.fuelBurn * dt);
-    } else if (Math.hypot(ship.vx, ship.vy) > 4) {
-      ship.angle = Math.atan2(ship.vy, ship.vx);
-    }
-    // Veyra's pull: gentle, and only felt close in.
-    const dx = sector.star.x - ship.x;
-    const dy = sector.star.y - ship.y;
-    const starDist = Math.hypot(dx, dy);
-    if (starDist > sector.star.radius && starDist < 1100) {
-      const pull = sector.star.gravity / (starDist * starDist);
-      ship.vx += (dx / starDist) * pull * dt * 60;
-      ship.vy += (dy / starDist) * pull * dt * 60;
-    }
-    // Drag: drift decays slowly, so thrust and drift are both visible.
-    ship.vx -= ship.vx * SHIP.drag * dt;
-    ship.vy -= ship.vy * SHIP.drag * dt;
-    clampSpeed(ship);
-    ship.x += ship.vx * dt;
-    ship.y += ship.vy * dt;
-    ship.x = Math.max(20, Math.min(SECTOR.width - 20, ship.x));
-    ship.y = Math.max(20, Math.min(SECTOR.height - 20, ship.y));
-
-    state.trail.push({ x: ship.x, y: ship.y, life: 0.55 });
-    if (state.trail.length > 26) state.trail.shift();
-    for (const dot of state.trail) dot.life -= dt;
-    while (state.trail.length > 0 && state.trail[0].life <= 0) state.trail.shift();
-
-    // Refuel beside a station, or scooping inside Brumal's rings.
-    let refuelling = false;
-    for (const station of sector.stations) {
-      if (Math.hypot(station.x - ship.x, station.y - ship.y) < station.radius + 150) {
-        if (state.fuel < 100) {
-          state.fuel = Math.min(100, state.fuel + REFUEL.station * dt);
-          refuelling = true;
-        }
-        if (state.hull < 100) state.hull = Math.min(100, state.hull + 4 * dt);
-      }
-    }
-    const brumal = sector.bodies.find((b) => b.id === 'brumal');
-    if (brumal && Math.hypot(brumal.x - ship.x, brumal.y - ship.y) < brumal.radius + 120 && state.fuel < 100) {
-      state.fuel = Math.min(100, state.fuel + REFUEL.scoop * dt);
-      refuelling = true;
-    }
-    if (refuelling) events |= EVENT_REFUEL;
-
-    // Belt rocks: a hit costs hull, bounces the skiff and shakes the view.
-    if (state.hitCooldown <= 0) {
-      for (const belt of sector.belts) {
-        for (const rock of belt.rocks) {
-          const dist = Math.hypot(rock.x - ship.x, rock.y - ship.y);
-          if (dist < rock.radius + 12) {
-            state.hull = Math.max(0, state.hull - 9);
-            ship.vx = -ship.vx * 0.55;
-            ship.vy = -ship.vy * 0.55;
-            state.shake = 1;
-            state.hitCooldown = 1.1;
-            addEntry(log, sol(), 'warn', `Rock strike in the belt — hull ${Math.round(state.hull)}%.`);
-            events |= EVENT_HIT;
-            break;
-          }
-        }
-        if (events & EVENT_HIT) break;
-      }
-    }
-
-    // Scanning: hold position in range and the scan fills; leaving range cancels it.
-    if (scanPressed) beginScan();
-    if (state.scan) {
-      const target = state.scan.target;
-      const dist = Math.hypot(target.x - ship.x, target.y - ship.y);
-      if (dist > SCAN.range + target.radius) {
-        state.scan = null;
-      } else {
-        state.scan.progress += dt / SCAN.seconds;
-        if (state.scan.progress >= 1) {
-          state.scan = null;
-          state.fuel = Math.max(0, state.fuel - SHIP.scanCost);
-          completeScan(target);
-          events |= EVENT_SCAN;
-        }
-      }
-    }
-
-    if (state.hull <= 0) {
-      state.ended = 'lost';
-      state.endReason = 'The hull gave out among the rocks. The Veil keeps its secrets — this time.';
-      events |= EVENT_OVER;
-    } else if (state.fuel <= 0 && Math.hypot(ship.vx, ship.vy) < 6) {
-      let nearHelp = false;
-      for (const station of sector.stations) {
-        if (Math.hypot(station.x - ship.x, station.y - ship.y) < station.radius + 150) nearHelp = true;
-      }
-      if (!nearHelp && state.scannedCount < SURVEY_TOTAL) {
-        state.ended = 'stranded';
-        state.endReason = 'Out of fuel, adrift between the stars. A rescue skiff is on its way.';
-        events |= EVENT_OVER;
-      }
-    }
-    return events;
-  }
-
-  reset();
-  return { state, sector, reset, step, beginScan, bodyInRange, stageScan, sol, nearestUnscanned: () => nearestUnscanned(sector, state.ship.x, state.ship.y) };
+  return world;
 }

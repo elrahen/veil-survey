@@ -1,147 +1,70 @@
-// The sector: one star, fourteen survey targets, two refuelling stations, three
-// asteroid belts and three nebulae, all hand-placed so the map reads as a
-// journey — close, easy finds near Lantern Station, stranger finds further out.
-// Names, colours and flavour text are original to this game. Decoration
-// (starfield, belt rocks, surface markings) is seeded in sector.js's helpers.
+// Sector layout: fourteen invented survey sites, two refuelling stations,
+// three asteroid belts and three nebulae, hand-placed across the sector.
+// Nothing here copies a commercial game: names, colours and findings are original.
+import { STAR } from './config.js';
 
-export const STAR = { name: 'Veyra', x: 2800, y: 1900, radius: 150, gravity: 90000 };
+export const SURVEY_SITES = [
+  { id: 'aurelia', name: 'Aurelia Prime', kind: 'Verdant planet', x: 900, y: 600, radius: 52, color: '#3ec98f', color2: '#1d6f52', data: 40, salvage: 8, finding: 'Rainforest continents breathe in slow green tides; river deltas glow with pollen-light.', hint: 'A cold moon keeps watch sunward — seek Kestrel Moon.' },
+  { id: 'kestrel', name: 'Kestrel Moon', kind: 'Cratered moon', x: 1500, y: 1400, radius: 30, color: '#c8ccd4', color2: '#7d8590', data: 32, salvage: 12, finding: 'Crater floors hold mirror-flat ice and the footprints of no one. Something sang here, once.', hint: 'A ringed giant turns below — seek Varn, the Amber Giant.' },
+  { id: 'varn', name: 'Varn', kind: 'Gas giant', x: 2400, y: 700, radius: 78, color: '#e8a94e', color2: '#a35d1f', data: 45, salvage: 6, finding: 'Storm bands roll like slow amber rivers. Skim the rings to scoop fuel from the giant\u2019s breath.', hint: 'A broken hull drifts east — seek the wreck of the SS Meridian.' },
+  { id: 'meridian', name: 'SS Meridian', kind: 'Derelict wreck', x: 3200, y: 1100, radius: 26, color: '#b08968', color2: '#6f4e37', data: 38, salvage: 26, finding: 'Her log ends mid-sentence: \u201cThe choir is not a sound.\u201d Her cargo pods are intact.', hint: 'Something violet hums beyond the wreck — seek the Choir Anomaly.' },
+  { id: 'choir', name: 'Choir Anomaly', kind: 'Signal anomaly', x: 4100, y: 800, radius: 36, color: '#b388ff', color2: '#5e35b1', data: 55, salvage: 5, finding: 'Seven tones repeat in prime-number steps. The signal answers your scan with a polite delay.', hint: 'Desert winds bury a red world ahead — seek Rustfall.' },
+  { id: 'rustfall', name: 'Rustfall', kind: 'Desert planet', x: 4800, y: 1400, radius: 58, color: '#e07a5f', color2: '#8d3b2a', data: 42, salvage: 10, finding: 'Dune seas hide buried riverbeds and rust-red spires carved by wind into arches.', hint: 'Ice waits at the sector\u2019s far rim — seek Icemere.' },
+  { id: 'icemere', name: 'Icemere', kind: 'Ice planet', x: 5000, y: 2400, radius: 48, color: '#a8dadc', color2: '#457b9d', data: 40, salvage: 9, finding: 'Frozen seas crack in blue geometry. Warm vents bloom with glass flowers under the ice.', hint: 'A lone beacon blinks to the south-west — seek the Hollow Beacon.' },
+  { id: 'beacon', name: 'Hollow Beacon', kind: 'Silent beacon', x: 4300, y: 2900, radius: 28, color: '#4cc9f0', color2: '#1d6fa5', data: 36, salvage: 14, finding: 'The beacon repeats one word in a dead survey code: \u201cwelcome\u201d. Its lamp still burns.', hint: 'Deep water calls below — seek Brine Deep.' },
+  { id: 'brine', name: 'Brine Deep', kind: 'Ocean planet', x: 3400, y: 3100, radius: 54, color: '#2a6f97', color2: '#123a5c', data: 44, salvage: 7, finding: 'One endless ocean, salt-dark and patient. Whale-sized shadows pass far below the waves.', hint: 'Fire sleeps in the west — seek the Ember Cradle.' },
+  { id: 'ember', name: 'Ember Cradle', kind: 'Volcanic moon', x: 2400, y: 2900, radius: 44, color: '#ff6b35', color2: '#7a1f0d', data: 46, salvage: 11, finding: 'Lava lakes pulse like a slow heartbeat. New islands are born while you watch.', hint: 'A garden grows in the quiet west — seek the Quiet Garden.' },
+  { id: 'garden', name: 'Quiet Garden', kind: 'Garden world', x: 1500, y: 2800, radius: 40, color: '#90be6d', color2: '#3a6b35', data: 38, salvage: 6, finding: 'Meadows of silver grass sway with no wind. Seed-pods drift up and fall like slow snow.', hint: 'Old stone waits north — seek the Pale Archive.' },
+  { id: 'archive', name: 'Pale Archive', kind: 'Ruined archive', x: 700, y: 2100, radius: 34, color: '#e9e4d8', color2: '#8a8578', data: 52, salvage: 18, finding: 'Stone tablets hold star charts older than any known survey — including charts of this sector.', hint: 'Twin lights burn in the south — seek the Twin Lanterns.' },
+  { id: 'lanterns', name: 'Twin Lanterns', kind: 'Binary anomaly', x: 900, y: 3300, radius: 30, color: '#ffd166', color2: '#c77d1e', data: 48, salvage: 8, finding: 'Two lights orbit each other, trading places every few minutes, never touching, never apart.', hint: 'One last mystery hums at the sector\u2019s heart-south — seek the Veil Heart.' },
+  { id: 'veilheart', name: 'Veil Heart', kind: 'Veil anomaly', x: 2800, y: 3350, radius: 36, color: '#f15bb5', color2: '#6a1b6e', data: 60, salvage: 15, finding: 'The Veil folds here like cloth. Through the fold: stars you have not charted yet. The survey is complete.', hint: 'All fourteen sites charted. The Veil keeps its last secret for the next survey.' },
+];
 
-function body(id, name, kind, x, y, radius, colour, detail, dataValue, salvage, fuel, note, hint) {
-  return {
-    id, name, kind, x, y, radius, colour, detail,
-    dataValue, salvage, fuel, note, hint,
-    scanned: false, seed: id.length * 977 + x,
-  };
-}
+export const STATIONS = [
+  { id: 'lumen', name: 'Port Lumen', x: 650, y: 950, radius: 30 },
+  { id: 'haven', name: 'Haven Relay', x: 4950, y: 2950, radius: 30 },
+];
 
-export function createSector(random) {
-  const bodies = [
-    body('emberfall', 'Emberfall', 'lava world', 1500, 900, 58, '#e2622b',
-      'Cracked basalt plains glow along fresh lava seams.',
-      120, 6, 0,
-      'Lava seams trace a grid no volcano makes on its own. Something laid pipes here.',
-      'Follow the heat shimmer north-west of Lantern Station.'),
-    body('thistledown', 'Thistledown', 'ocean world', 1150, 2500, 64, '#2f7fc4',
-      'A single ocean under fast, silver cloud bands.',
-      130, 4, 0,
-      'Sonar returns a perfect ring on the seabed, 40 km wide. A harbour with no ships.',
-      'The blue world south-west of home, past the first belt.'),
-    body('karst9', 'Karst-9', 'ruin desert', 2400, 700, 52, '#c99a5b',
-      'Wind-carved mesas around a buried avenue of arches.',
-      140, 10, 0,
-      'The arches are hollow and tuned: wind through them plays three clear notes.',
-      'Due north of the star, among the mesas.'),
-    body('glimmer', 'Glimmer Reef', 'ice world', 3900, 900, 48, '#a5e3f0',
-      'Ringed ice with fractures that shine from inside.',
-      150, 8, 0,
-      'The fractures pulse in a slow count: 3, 7, 11. Prime numbers, in ice.',
-      'North-east, past the star. Watch for its bright rings.'),
-    body('hollow', 'Hollow Moon', 'derelict moon', 4300, 2300, 40, '#8d99ae',
-      'A moon with a door. The door is open.',
-      170, 14, 0,
-      'Inside: empty berths, warm walls, and a chart of a sector nobody has named.',
-      'East, beyond Glimmer Reef. It hums on approach.'),
-    body('mirell', 'Mirell', 'swamp world', 4800, 1500, 70, '#5a8a4a',
-      'Mist, black water, and forests that move when unobserved.',
-      160, 6, 0,
-      'The canopy spells one word in pollen drift, over and over: WELCOME.',
-      'Far east, the big green disc. Mind the mist.'),
-    body('brumal', 'Brumal', 'gas giant', 3400, 2900, 88, '#b08968',
-      'Banded amber giant. Its rings hum with harvestable vapour.',
-      150, 5, 18,
-      'Scooping the inner ring refills the tanks. The vapour tastes of cinnamon. Probably fine.',
-      'South of the star. Fly inside its rings to scoop fuel.'),
-    body('signal', 'The Pale Signal', 'anomaly', 5100, 2600, 30, '#e879f9',
-      'A signal with no source, repeating a lullaby in numbers.',
-      200, 8, 0,
-      'Decoded, the lullaby is coordinates — for a place one jump further out than the Veil.',
-      'The violet pulse in the far south-east corner.'),
-    body('aurvandil', 'SS Aurvandil', 'wreck', 2000, 3200, 26, '#94a3b8',
-      'A survey ship, dead a century, its log buoy still blinking.',
-      180, 22, 6,
-      'Her last entry: "The Veil is not empty. It is polite. Chart it gently."',
-      'South, low and slow, near the second belt.'),
-    body('stone', 'The Listening Stone', 'monolith', 900, 3300, 34, '#475569',
-      'A single black slab, older than the star it faces.',
-      210, 10, 0,
-      'Touching it with the scanner, every instrument on board says your own name.',
-      'South-west corner, alone in the dark.'),
-    body('ilex', 'Ilex Comet', 'comet', 5200, 600, 24, '#7dd3fc',
-      'A comet with a tail of frozen light, on its first pass in 900 years.',
-      130, 6, 0,
-      'Its ice holds bubbles of air from a world with two suns. Neither is Veyra.',
-      'Far north-east, the fast bright streak.'),
-    body('choir', 'Choir Nebula', 'nebula heart', 600, 600, 90, '#c084fc',
-      'A small nebula that sings when the scanner sweeps it.',
-      190, 4, 0,
-      'The song resolves into a chord the crew will hum for weeks. Data, and a tune.',
-      'North-west corner, inside the violet cloud.'),
-    body('ashen-a', 'Ashen Prime', 'twin world', 3000, 1180, 36, '#d6a05b',
-      'One half of a tidally locked pair, forever facing its twin.',
-      120, 5, 0,
-      'The twins trade weather: storms born on Prime rain on Secundus by nightfall.',
-      'Just north of the star — the paired amber dots.'),
-    body('ashen-b', 'Ashen Secundus', 'twin world', 3160, 1300, 30, '#b07a45',
-      'The second twin, mirroring Prime across a narrow gap.',
-      120, 5, 0,
-      'Its canyons spell the same word as Prime’s, in a different hand.',
-      'Beside its twin, north of the star.'),
-  ];
+export const BELTS = [
+  { x: 2000, y: 1900, radius: 560, thickness: 150, rocks: 64 },
+  { x: 3800, y: 2000, radius: 480, thickness: 140, rocks: 56 },
+  { x: 2900, y: 950, radius: 390, thickness: 130, rocks: 48 },
+];
 
-  const stations = [
-    { id: 'lantern', name: 'Lantern Station', x: 700, y: 1900, radius: 34, home: true,
-      note: 'Home. Fuel, repairs and strong tea.' },
-    { id: 'wayfarer', name: "Wayfarer Rest", x: 4600, y: 3300, radius: 30, home: false,
-      note: 'A lonely fuel depot. The keeper waves. Always.' },
-  ];
+export const NEBULAE = [
+  { x: 1200, y: 2400, rx: 620, ry: 420, color: '138, 92, 200' },
+  { x: 4300, y: 1700, rx: 560, ry: 380, color: '46, 160, 170' },
+  { x: 2800, y: 800, rx: 520, ry: 340, color: '200, 90, 130' },
+];
 
-  const belts = [
-    { x: 1750, y: 1750, radius: 420, rocks: [] },
-    { x: 2600, y: 2600, radius: 380, rocks: [] },
-    { x: 4100, y: 1800, radius: 340, rocks: [] },
-  ];
-  for (const belt of belts) {
-    const count = 34;
+export function buildSector(rand) {
+  const stars = [];
+  for (let layer = 0; layer < 2; layer += 1) {
+    const layerStars = [];
+    const count = layer === 0 ? 420 : 260;
     for (let i = 0; i < count; i += 1) {
-      const angle = random() * Math.PI * 2;
-      const dist = belt.radius * (0.35 + random() * 0.6);
-      belt.rocks.push({
-        x: belt.x + Math.cos(angle) * dist,
-        y: belt.y + Math.sin(angle) * dist,
-        radius: 7 + random() * 13,
-        spin: random() * Math.PI * 2,
+      layerStars.push({
+        x: rand() * 5600,
+        y: rand() * 3800,
+        r: layer === 0 ? 0.6 + rand() * 1.1 : 1.2 + rand() * 1.6,
+        tw: rand() * Math.PI * 2,
+      });
+    }
+    stars.push(layerStars);
+  }
+  const rocks = [];
+  for (const belt of BELTS) {
+    for (let i = 0; i < belt.rocks; i += 1) {
+      const ang = rand() * Math.PI * 2;
+      const dist = belt.radius + (rand() - 0.5) * belt.thickness;
+      rocks.push({
+        x: belt.x + Math.cos(ang) * dist,
+        y: belt.y + Math.sin(ang) * dist,
+        r: 6 + rand() * 9,
+        rot: rand() * Math.PI * 2,
+        spin: (rand() - 0.5) * 0.4,
       });
     }
   }
-
-  const nebulae = [
-    { x: 600, y: 600, radius: 260, colour: '#7c3aed' },
-    { x: 4800, y: 900, radius: 220, colour: '#0e7490' },
-    { x: 1800, y: 900, radius: 190, colour: '#9d4edd' },
-  ];
-
-  const stars = [];
-  for (let i = 0; i < 520; i += 1) {
-    stars.push({
-      x: random() * 5600,
-      y: random() * 3800,
-      layer: 1 + Math.floor(random() * 3),
-      size: 1.0 + random() * 2.2,
-      twinkle: random() * Math.PI * 2,
-    });
-  }
-
-  return { bodies, stations, belts, nebulae, stars, star: STAR };
-}
-
-/** The nearest unscanned target to a point, or null when the survey is done. */
-export function nearestUnscanned(sector, x, y) {
-  let best = null;
-  let bestDist = Infinity;
-  for (const target of sector.bodies) {
-    if (target.scanned) continue;
-    const dist = Math.hypot(target.x - x, target.y - y);
-    if (dist < bestDist) { bestDist = dist; best = target; }
-  }
-  return best;
+  return { stars, rocks, star: STAR };
 }

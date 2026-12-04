@@ -1,244 +1,163 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed
-// 1/60 s steps (several in a slow frame, none in a fast one), the camera follows
-// the skiff, and the renderer paints what is there. The game moves between four
-// screens: title, play, paused and the mission report.
-//
-// ?seed=N fixes the decoration. ?shot=title|play|discovery|end (with &seed=N)
-// stages that scene instead of running the loop, paints it twice and sets
-// window.__shotReady for a screenshot.
-import { BEST_KEY, SCAN, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER, EVENT_SCAN } from './world.js';
-import { ACTION_CONFIRM, ACTION_MUTE, ACTION_PAUSE, ACTION_RESTART, ACTION_SCAN, createInput } from './input.js';
+// Main loop: owns the canvas, wires input to the world rules, and paints
+// the title, play, pause and report screens.
+import { VIEW_W, VIEW_H } from './config.js';
+import { createWorld, updateWorld, startScan, nearestSite, nearestStation } from './world.js';
+import { createInput, keyDown } from './input.js';
 import { createAudio } from './audio.js';
-import { createRenderer, restartButtonRect, scanButtonRect, SCREEN_END, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE, startButtonRect } from './render.js';
-import { stageShot } from './shots.js';
-
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
-
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : 7;
+import { renderWorld, renderTitle, renderReport, SCAN_BUTTON, START_BUTTON, RESTART_BUTTON, screenToWorld } from './render.js';
+import { stageShot, parseShotQuery } from './shots.js';
+import { SURVEY_SITES, STATIONS } from './sector.js';
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
-const world = createWorld(createRandom(seed));
-const renderer = createRenderer(canvas);
+const ctx = canvas.getContext('2d');
+const input = createInput(canvas);
 const audio = createAudio();
+let world = createWorld(7);
+let shotMode = null;
+let paints = 0;
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
+function inRect(p, r) {
+  return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 }
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best then lasts this visit only.
-  }
+function restart() {
+  const seed = world.seed;
+  world = createWorld(seed);
+  world.mode = 'play';
 }
 
-function inside(rect, x, y) {
-  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h;
-}
-
-function runShot(name) {
-  const scene = stageShot(name, world);
-  const view = {
-    camX: scene.camX, camY: scene.camY, zoom: scene.screen === SCREEN_TITLE ? 1 : 0.8, time: 2,
-    nearBody: scene.screen === SCREEN_PLAY ? world.bodyInRange() : null, best: readBest(),
-  };
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, view);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-  let viewTime = 0;
-  let camX = world.state.ship.x;
-  let camY = world.state.ship.y;
-  let zoom = 1;
-  let pendingScan = false;
-  let refuelSoundAt = 0;
-
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    camX = world.state.ship.x;
-    camY = world.state.ship.y;
-    zoom = 1;
-    screen = SCREEN_PLAY;
-    announce('Playing. Chart fourteen sites. Watch your fuel.');
-  }
-
-  function endGame() {
-    screen = SCREEN_END;
-    if (world.state.data > best) {
-      best = world.state.data;
-      saveBest(best);
+function handleClicks() {
+  for (const click of input.consumeClicks()) {
+    audio.ensure();
+    if (world.mode === 'title') {
+      if (inRect(click, START_BUTTON)) world.mode = 'play';
+      continue;
     }
-    announce(`Mission over. ${world.state.scannedCount} of 14 sites charted, ${Math.round(world.state.data)} data.`);
-  }
-
-  function screenToWorld(x, y) {
-    return {
-      x: (x - VIEW.width / 2) / zoom + camX,
-      y: (y - VIEW.height / 2) / zoom + camY,
-    };
-  }
-
-  function bodyAt(x, y) {
-    const w = screenToWorld(x, y);
-    let bestBody = null;
-    let bestDist = Infinity;
-    for (const target of world.state.sector.bodies) {
-      const dist = Math.hypot(target.x - w.x, target.y - w.y);
-      if (dist < target.radius + 26 && dist < bestDist) { bestDist = dist; bestBody = target; }
+    if (world.mode === 'report') {
+      if (inRect(click, RESTART_BUTTON)) restart();
+      continue;
     }
-    return bestBody;
-  }
-
-  function handleClick(click) {
-    audio.unlock();
-    if (screen === SCREEN_TITLE) {
-      if (inside(startButtonRect(), click.x, click.y)) startGame();
-      return;
+    if (world.mode === 'paused') {
+      world.mode = 'play';
+      continue;
     }
-    if (screen === SCREEN_END) {
-      if (inside(restartButtonRect(), click.x, click.y)) startGame();
-      return;
+    if (world.mode !== 'play') continue;
+    if (inRect(click, SCAN_BUTTON)) {
+      startScan(world, audio);
+      continue;
     }
-    if (screen !== SCREEN_PLAY) {
-      screen = SCREEN_PLAY;
-      return;
+    if (world.card) {
+      world.card = null;
+      world.cardTimer = 0;
+      continue;
     }
-    if (inside(scanButtonRect(), click.x, click.y)) {
-      pendingScan = true;
-      return;
+    const wp = screenToWorld(world, click.x, click.y);
+    // Clicking a body (or a station) sets a course to it.
+    let target = null;
+    for (const site of SURVEY_SITES) {
+      if (Math.hypot(site.x - wp.x, site.y - wp.y) <= site.radius + 60) target = site;
     }
-    const target = bodyAt(click.x, click.y);
-    const w = screenToWorld(click.x, click.y);
+    let stationTarget = null;
+    for (const st of STATIONS) {
+      if (Math.hypot(st.x - wp.x, st.y - wp.y) <= st.radius + 60) stationTarget = st;
+    }
     if (target) {
-      world.state.target = target;
-      world.state.waypoint = { x: target.x, y: target.y };
-      announce(`Course set for ${target.name}.`);
+      world.waypoint = { x: target.x, y: target.y };
+      world.targetSite = target;
+      world.message = `Course set — ${target.name}.`;
+      world.messageTimer = 2.5;
+    } else if (stationTarget) {
+      world.waypoint = { x: stationTarget.x, y: stationTarget.y };
+      world.targetSite = stationTarget;
+      world.message = `Course set — ${stationTarget.name} (refuel).`;
+      world.messageTimer = 2.5;
     } else {
-      world.state.target = null;
-      world.state.waypoint = w;
+      world.waypoint = wp;
+      world.targetSite = null;
     }
   }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_MUTE) {
-      const muted = audio.toggleMute();
-      announce(muted ? 'Sound off.' : 'Sound on.');
-    }
-    if (actions & ACTION_RESTART && screen !== SCREEN_TITLE) startGame();
-    if (actions & ACTION_CONFIRM) {
-      audio.unlock();
-      if (screen === SCREEN_TITLE || screen === SCREEN_END) startGame();
-      else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
-    }
-    if (actions & ACTION_PAUSE) {
-      if (screen === SCREEN_PLAY) { screen = SCREEN_PAUSED; announce('Paused.'); }
-      else if (screen === SCREEN_PAUSED) screen = SCREEN_PLAY;
-    }
-    if (actions & ACTION_SCAN) pendingScan = true;
-    const click = input.takeClick();
-    if (click) handleClick(click);
-    const wheel = input.takeWheel();
-    if (wheel !== 0) zoom = Math.max(0.6, Math.min(1.6, zoom - wheel * 0.0008));
-  }
-
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, { x: 0, y: 0 }, false);
-      return;
-    }
-    const scanPressed = pendingScan;
-    pendingScan = false;
-    const events = world.step(STEP, input.thrust(), scanPressed);
-    if (events & EVENT_SCAN) {
-      audio.discovery();
-      announce(`Surveyed: ${world.state.card ? world.state.card.title : 'a new site'}.`);
-    }
-    if (events & EVENT_HIT) {
-      audio.thud();
-      announce(`Rock strike. Hull ${Math.round(world.state.hull)} percent.`);
-    }
-    if (events & EVENT_OVER) endGame();
-    if (world.state.ship.thrusting) audio.startHum();
-    else audio.stopHum();
-  }
-
-  function frame(now) {
-    requestAnimationFrame(frame);
-    const dt = Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    viewTime += dt;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      accumulator += dt;
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
-        if (world.state.ended && screen === SCREEN_PLAY) break;
-      }
-    } else {
-      accumulator = 0;
-      audio.stopHum();
-    }
-    // Camera: ease toward the ship, clamped inside the sector.
-    const ship = world.state.ship;
-    camX += (ship.x - camX) * 0.08;
-    camY += (ship.y - camY) * 0.08;
-    const halfW = VIEW.width / 2 / zoom;
-    const halfH = VIEW.height / 2 / zoom;
-    camX = Math.max(halfW - 200, Math.min(5600 - halfW + 200, camX));
-    camY = Math.max(halfH - 200, Math.min(3800 - halfH + 200, camY));
-    if (world.state.scan && viewTime - refuelSoundAt > 1) {
-      audio.ping();
-      refuelSoundAt = viewTime;
-    }
-    renderer.draw(world.state, screen, {
-      camX, camY, zoom, time: viewTime,
-      nearBody: screen === SCREEN_PLAY ? world.bodyInRange() : null,
-      best,
-    });
-    void SCAN;
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
-
-  announce('Veil Survey. Press Space or click Begin the Survey.');
-  requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+function handleKeys(pressed) {
+  if (keyDown(pressed, 'm')) audio.toggleMute();
+  if (keyDown(pressed, 'r') && world.mode !== 'title') restart();
+  if (world.mode === 'title') {
+    if (keyDown(pressed, ' ', 'Enter')) {
+      audio.ensure();
+      world.mode = 'play';
+    }
+    return;
+  }
+  if (world.mode === 'report') {
+    if (keyDown(pressed, 'r')) restart();
+    return;
+  }
+  if (keyDown(pressed, 'p', 'Escape')) {
+    world.mode = world.mode === 'paused' ? 'play' : 'paused';
+  }
+  if (world.mode === 'play' && keyDown(pressed, 'e')) startScan(world, audio);
+}
+
+function thrustFromKeys() {
+  let x = 0;
+  let y = 0;
+  if (input.keys.has('w') || input.keys.has('ArrowUp')) y -= 1;
+  if (input.keys.has('s') || input.keys.has('ArrowDown')) y += 1;
+  if (input.keys.has('a') || input.keys.has('ArrowLeft')) x -= 1;
+  if (input.keys.has('d') || input.keys.has('ArrowRight')) x += 1;
+  if (x === 0 && y === 0) return null;
+  const mag = Math.hypot(x, y);
+  return { x: x / mag, y: y / mag };
+}
+
+function frame(timeMs, lastMs) {
+  const dt = Math.min(0.05, (timeMs - lastMs) / 1000 || 0.016);
+  const pressed = input.consumePressed();
+  handleKeys(pressed);
+  handleClicks();
+  const wheel = input.consumeWheel();
+  if (wheel !== 0) {
+    world.camera.zoom = Math.min(1.6, Math.max(0.55, world.camera.zoom * (wheel > 0 ? 0.92 : 1.09)));
+  }
+  if (world.mode === 'play') {
+    const thrust = thrustFromKeys();
+    updateWorld(world, dt, thrust, audio);
+    audio.setThrust(!!thrust && world.fuel > 0);
+    // Clear a reached waypoint.
+    if (world.waypoint && Math.hypot(world.waypoint.x - world.ship.x, world.waypoint.y - world.ship.y) < 60) {
+      world.waypoint = null;
+    }
+  } else {
+    audio.setThrust(false);
+  }
+  const time = timeMs / 1000;
+  if (world.mode === 'title') renderTitle(ctx, world, time);
+  else if (world.mode === 'report') renderReport(ctx, world);
+  else renderWorld(ctx, world, time);
+  paints += 1;
+  if (shotMode && paints >= 2) window.__shotReady = true;
+  requestAnimationFrame((next) => frame(next, timeMs));
+}
+
+// Screenshot staging runs before the first painted frame.
+const { shot, seed } = parseShotQuery(window.location.search);
+if (shot) {
+  shotMode = shot;
+  world = createWorld(seed);
+  stageShot(world, audio, shot, seed);
+  if (shot === 'end' && world.mode !== 'report') {
+    // Autopilot ran out of steps: force a complete report from charted sites.
+    world.mode = 'report';
+    world.endReason = 'complete';
+    world.endTitle = 'SURVEY COMPLETE';
+  }
+  if (shot === 'play') {
+    // Centre the camera on the ship for a composed play shot.
+    world.camera.x = world.ship.x;
+    world.camera.y = world.ship.y;
+    world.camera.zoom = 1;
+  }
+}
+
+requestAnimationFrame((first) => frame(first, first));
+window.__veilSurvey = { get world() { return world; } };
